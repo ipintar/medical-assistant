@@ -4,7 +4,7 @@ import re
 
 from clients.open_fda_label_client import OpenFdaLabelClient
 from clients.rxnav_client import RxNavClient
-from dtos.report_dto import InteractionWarningDto
+from dtos.report_dto import InteractionWarningDto, LabResultDto, MedicationDto
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +12,8 @@ logger = logging.getLogger(__name__)
 @dataclass
 # Small internal container that keeps normalized medication context together.
 class MedicationKnowledgeContext:
-    original_name: str
+    display_name: str
+    medication_name: str
     normalized_name: str
     rxcui: str | None
     label: dict | None
@@ -27,9 +28,10 @@ class MedicalSafetyService:
     def build_warnings(
         self,
         *,
-        medications: list[str],
+        medications: list[MedicationDto],
         diagnoses: list[str],
         allergies: list[str],
+        labs: list[LabResultDto],
     ) -> list[InteractionWarningDto]:
         logger.info(
             "Starting medical safety enrichment. medications=%s diagnoses=%s allergies=%s",
@@ -37,10 +39,11 @@ class MedicalSafetyService:
             len(diagnoses),
             len(allergies),
         )
-        knowledge = [self._build_medication_knowledge(name) for name in _deduplicate_items(medications)]
+        knowledge = [self._build_medication_knowledge(medication) for medication in _deduplicate_medications(medications)]
         warnings: list[InteractionWarningDto] = []
         warnings.extend(self._build_medication_pair_warnings(knowledge))
         warnings.extend(self._build_condition_warnings(knowledge, diagnoses, allergies))
+        warnings.extend(self._build_manual_clinical_rules(knowledge, diagnoses, labs))
         deduplicated_warnings = _deduplicate_warnings(warnings)
         logger.info(
             "Completed medical safety enrichment. medication_contexts=%s warnings=%s",
@@ -49,7 +52,9 @@ class MedicalSafetyService:
         )
         return deduplicated_warnings
 
-    def _build_medication_knowledge(self, medication_name: str) -> MedicationKnowledgeContext:
+    def _build_medication_knowledge(self, medication: MedicationDto) -> MedicationKnowledgeContext:
+        medication_name = medication.name.strip()
+        display_name = medication.source_text or medication.name
         normalized_name = _normalize_text(medication_name)
         rxcui = self._rxnav_client.resolve_rxcui(medication_name)
         label = None
@@ -68,7 +73,8 @@ class MedicalSafetyService:
         )
 
         return MedicationKnowledgeContext(
-            original_name=medication_name,
+            display_name=display_name,
+            medication_name=medication_name,
             normalized_name=normalized_name,
             rxcui=rxcui,
             label=label,
@@ -87,15 +93,15 @@ class MedicalSafetyService:
             sections = _extract_sections(current.label)
 
             for other in knowledge:
-                if other.original_name == current.original_name:
+                if other.display_name == current.display_name:
                     continue
 
                 warning = _build_evidence_warning(
-                    current_name=current.original_name,
-                    other_name=other.original_name,
-                    other_terms={other.normalized_name},
+                    current_name=current.display_name,
+                    other_name=other.display_name,
+                    other_terms=_build_medication_search_terms(other),
                     sections=sections,
-                    title=f"{current.original_name} and {other.original_name}",
+                    title=f"{current.display_name} and {other.display_name}",
                     source="openFDA label + RxNav normalization",
                     action=(
                         "Review the official prescribing information and confirm "
@@ -125,11 +131,11 @@ class MedicalSafetyService:
 
             for original_term, normalized_term in diagnosis_terms.items():
                 warning = _build_evidence_warning(
-                    current_name=current.original_name,
+                    current_name=current.display_name,
                     other_name=original_term,
                     other_terms={normalized_term},
                     sections=sections,
-                    title=f"{current.original_name} and diagnosis context",
+                    title=f"{current.display_name} and diagnosis context",
                     source="openFDA label + document diagnosis extraction",
                     action=(
                         "Check whether the diagnosis changes the safety profile, "
@@ -141,11 +147,11 @@ class MedicalSafetyService:
 
             for original_term, normalized_term in allergy_terms.items():
                 warning = _build_evidence_warning(
-                    current_name=current.original_name,
+                    current_name=current.display_name,
                     other_name=original_term,
                     other_terms={normalized_term},
                     sections=sections,
-                    title=f"{current.original_name} and allergy context",
+                    title=f"{current.display_name} and allergy context",
                     source="openFDA label + document allergy extraction",
                     action=(
                         "Verify that the recorded allergy is not a contraindication "
@@ -154,6 +160,82 @@ class MedicalSafetyService:
                 )
                 if warning:
                     warnings.append(warning)
+
+        return warnings
+
+    def _build_manual_clinical_rules(
+        self,
+        knowledge: list[MedicationKnowledgeContext],
+        diagnoses: list[str],
+        labs: list[LabResultDto],
+    ) -> list[InteractionWarningDto]:
+        warnings: list[InteractionWarningDto] = []
+        diagnosis_terms = {_normalize_text(item) for item in diagnoses}
+        potassium_value = _extract_numeric_lab_value(labs, "potassium")
+
+        warfarin_medication = _find_medication_by_keywords(knowledge, {"warfarin"})
+        nsaid_medications = [
+            medication
+            for medication in knowledge
+            if medication.normalized_name in {"ibuprofen", "naproxen", "diclofenac", "ketoprofen"}
+        ]
+        ace_inhibitor_medications = [
+            medication
+            for medication in knowledge
+            if medication.normalized_name in {"ramipril", "lisinopril", "enalapril", "perindopril"}
+        ]
+
+        if warfarin_medication:
+            for nsaid_medication in nsaid_medications:
+                warnings.append(
+                    InteractionWarningDto(
+                        severity="high",
+                        title=f"{warfarin_medication.display_name} and {nsaid_medication.display_name}",
+                        message=(
+                            "Warfarin combined with an NSAID may increase bleeding risk, "
+                            "especially when the INR is already elevated."
+                        ),
+                        action=(
+                            "Review the need for NSAID therapy, assess bleeding risk, and "
+                            "consider safer analgesic alternatives."
+                        ),
+                        medications=[warfarin_medication.display_name, nsaid_medication.display_name],
+                        evidence="Manual clinical rule: anticoagulant + NSAID.",
+                        source="Manual clinical rule",
+                    )
+                )
+
+        has_chronic_kidney_disease = any(
+            term in {"chronic kidney disease", "chronic kidney disease stage 3", "ckd", "renal impairment"}
+            for term in diagnosis_terms
+        )
+        if has_chronic_kidney_disease:
+            for nsaid_medication in nsaid_medications:
+                warnings.append(
+                    InteractionWarningDto(
+                        severity="medium",
+                        title=f"{nsaid_medication.display_name} and chronic kidney disease",
+                        message="NSAID use may worsen kidney function in patients with chronic kidney disease.",
+                        action="Review renal function, reassess NSAID exposure, and consider safer pain control options.",
+                        medications=[nsaid_medication.display_name],
+                        evidence="Manual clinical rule: CKD + NSAID.",
+                        source="Manual clinical rule",
+                    )
+                )
+
+        if potassium_value is not None and potassium_value >= 5.0:
+            for ace_inhibitor_medication in ace_inhibitor_medications:
+                warnings.append(
+                    InteractionWarningDto(
+                        severity="medium",
+                        title=f"{ace_inhibitor_medication.display_name} and elevated potassium",
+                        message="ACE inhibitor therapy may contribute to hyperkalemia when potassium is elevated.",
+                        action="Review potassium trend, renal function, and whether ACE inhibitor dose adjustment is needed.",
+                        medications=[ace_inhibitor_medication.display_name],
+                        evidence=f"Manual clinical rule: potassium={potassium_value}.",
+                        source="Manual clinical rule",
+                    )
+                )
 
         return warnings
 
@@ -224,7 +306,8 @@ def _extract_sections(label: dict) -> dict[str, str]:
 
 def _normalize_text(value: str) -> str:
     collapsed = re.sub(r"\s+", " ", value.lower()).strip()
-    return re.sub(r"[^a-z0-9\s\-/]", " ", collapsed)
+    cleaned = re.sub(r"[^a-z0-9\s\-/]", " ", collapsed)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def _find_matching_term(section_text: str, terms: set[str]) -> str | None:
@@ -258,6 +341,68 @@ def _deduplicate_items(items: list[str]) -> list[str]:
         result.append(item.strip())
 
     return result
+
+
+def _deduplicate_medications(medications: list[MedicationDto]) -> list[MedicationDto]:
+    seen: set[str] = set()
+    result: list[MedicationDto] = []
+
+    for medication in medications:
+        key = _normalize_text(medication.name)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        result.append(medication)
+
+    return result
+
+
+def _build_medication_search_terms(medication: MedicationKnowledgeContext) -> set[str]:
+    search_terms = {medication.normalized_name}
+    first_token = medication.normalized_name.split()[0] if medication.normalized_name.split() else ""
+    if first_token:
+        search_terms.add(first_token)
+    for alias in _get_medication_class_aliases(medication.normalized_name):
+        search_terms.add(alias)
+    return {term for term in search_terms if term}
+
+
+def _get_medication_class_aliases(normalized_name: str) -> set[str]:
+    aliases: set[str] = set()
+    if normalized_name in {"ibuprofen", "naproxen", "diclofenac", "ketoprofen"}:
+        aliases.update({"nsaid", "nsaids", "nonsteroidal anti inflammatory"})
+    if normalized_name == "warfarin":
+        aliases.update({"anticoagulant"})
+    if normalized_name in {"ramipril", "lisinopril", "enalapril", "perindopril"}:
+        aliases.update({"ace inhibitor", "ace inhibitors"})
+    return aliases
+
+
+def _find_medication_by_keywords(
+    knowledge: list[MedicationKnowledgeContext],
+    keywords: set[str],
+) -> MedicationKnowledgeContext | None:
+    for medication in knowledge:
+        if medication.normalized_name in keywords:
+            return medication
+    return None
+
+
+def _extract_numeric_lab_value(labs: list[LabResultDto], lab_name: str) -> float | None:
+    target_name = _normalize_text(lab_name)
+    for lab in labs:
+        if _normalize_text(lab.name) != target_name:
+            continue
+        if not lab.value:
+            return None
+        match = re.search(r"-?\d+(?:\.\d+)?", lab.value)
+        if not match:
+            return None
+        try:
+            return float(match.group(0))
+        except ValueError:
+            return None
+    return None
 
 
 def _deduplicate_warnings(warnings: list[InteractionWarningDto]) -> list[InteractionWarningDto]:

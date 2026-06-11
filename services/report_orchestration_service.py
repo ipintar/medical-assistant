@@ -90,6 +90,7 @@ class ReportOrchestrationService:
                 medications=extraction.medications,
                 diagnoses=extraction.diagnoses,
                 allergies=extraction.allergies,
+                labs=extraction.labs,
             )
             logger.info(
                 "Medical safety enrichment completed. job_id=%s warnings=%s",

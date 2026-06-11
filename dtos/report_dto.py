@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from typing import Literal
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 
 # Simple response model used by infrastructure probes and monitoring.
@@ -19,14 +19,44 @@ class LabResultDto(BaseModel):
     interpretation: str | None = None
 
 
+# Structured representation of a medication with a canonical name and optional details.
+class MedicationDto(BaseModel):
+    name: str
+    dose: str | None = None
+    frequency: str | None = None
+    source_text: str | None = None
+
+
 # Core structured output produced by the extraction phase.
 class DocumentExtractionDto(BaseModel):
     patient_summary: str | None = None
     diagnoses: list[str] = Field(default_factory=list)
-    medications: list[str] = Field(default_factory=list)
+    medications: list[MedicationDto] = Field(default_factory=list)
     allergies: list[str] = Field(default_factory=list)
     labs: list[LabResultDto] = Field(default_factory=list)
     clinical_notes: list[str] = Field(default_factory=list)
+
+    @field_validator("medications", mode="before")
+    @classmethod
+    def normalize_medications(cls, value: Any) -> list[MedicationDto]:
+        if value is None:
+            return []
+        normalized_items: list[MedicationDto] = []
+        for item in value:
+            if isinstance(item, MedicationDto):
+                normalized_items.append(item)
+                continue
+            if isinstance(item, str):
+                normalized_items.append(_build_medication_dto_from_text(item))
+                continue
+            if isinstance(item, dict):
+                payload = dict(item)
+                if not payload.get("source_text") and payload.get("name"):
+                    payload["source_text"] = payload["name"]
+                normalized_items.append(MedicationDto.model_validate(payload))
+                continue
+            raise TypeError("Unsupported medication item format.")
+        return normalized_items
 
 
 # Normalized safety signal that can be returned in the final report.
@@ -67,7 +97,7 @@ class ReportResultDto(BaseModel):
     source_metadata: SourceMetadataDto
     patient_summary: str | None = None
     diagnoses: list[str] = Field(default_factory=list)
-    medications: list[str] = Field(default_factory=list)
+    medications: list[MedicationDto] = Field(default_factory=list)
     allergies: list[str] = Field(default_factory=list)
     labs: list[LabResultDto] = Field(default_factory=list)
     interaction_warnings: list[InteractionWarningDto] = Field(default_factory=list)
@@ -100,3 +130,39 @@ class TestCallbackRecordDto(BaseModel):
 class TestCallbackReceivedResponseDto(BaseModel):
     status: Literal["stored"]
     total_callbacks: int
+
+
+def _build_medication_dto_from_text(source_text: str) -> MedicationDto:
+    normalized_text = source_text.strip()
+    base_name = normalized_text
+
+    delimiters = [
+        " once daily",
+        " twice daily",
+        " three times daily",
+        " as needed",
+        " every ",
+        " at bedtime",
+        " in the morning",
+    ]
+    lowercase_text = normalized_text.lower()
+    for delimiter in delimiters:
+        position = lowercase_text.find(delimiter)
+        if position > 0:
+            base_name = normalized_text[:position].strip()
+            break
+
+    base_name = base_name.split(",")[0].strip()
+    name_parts = base_name.split()
+    canonical_name_parts: list[str] = []
+    for part in name_parts:
+        cleaned_part = part.strip(",.;:()")
+        if any(character.isdigit() for character in cleaned_part):
+            break
+        canonical_name_parts.append(cleaned_part)
+
+    canonical_name = " ".join(canonical_name_parts).strip() or base_name
+    return MedicationDto(
+        name=canonical_name,
+        source_text=normalized_text,
+    )

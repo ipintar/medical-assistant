@@ -127,7 +127,20 @@ curl -X POST "http://127.0.0.1:8000/reports" \
     },
     "patient_summary": "Patient with hypertension and chronic kidney disease on chronic therapy.",
     "diagnoses": ["Hypertension", "Chronic kidney disease"],
-    "medications": ["Warfarin 5 mg", "Ibuprofen 400 mg"],
+    "medications": [
+      {
+        "name": "warfarin",
+        "dose": "5 mg",
+        "frequency": "once daily",
+        "source_text": "Warfarin 5 mg once daily"
+      },
+      {
+        "name": "ibuprofen",
+        "dose": "400 mg",
+        "frequency": "as needed",
+        "source_text": "Ibuprofen 400 mg as needed"
+      }
+    ],
     "allergies": ["Penicillin"],
     "labs": [
       {
@@ -141,10 +154,10 @@ curl -X POST "http://127.0.0.1:8000/reports" \
     "interaction_warnings": [
       {
         "severity": "medium",
-        "title": "Warfarin 5 mg and Ibuprofen 400 mg",
-        "message": "Potential safety correlation detected between 'Warfarin 5 mg' and 'Ibuprofen 400 mg' in the drug interactions section.",
+        "title": "Warfarin 5 mg once daily and Ibuprofen 400 mg as needed",
+        "message": "Potential safety correlation detected between 'Warfarin 5 mg once daily' and 'Ibuprofen 400 mg as needed' in the drug interactions section.",
         "action": "Review the official prescribing information and confirm whether the interaction is clinically relevant for this patient.",
-        "medications": ["Warfarin 5 mg", "Ibuprofen 400 mg"],
+        "medications": ["Warfarin 5 mg once daily", "Ibuprofen 400 mg as needed"],
         "evidence": "example evidence snippet",
         "source": "openFDA label + RxNav normalization"
       }
