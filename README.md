@@ -36,6 +36,27 @@ grow without rewriting the service:
    - `report.completed`
    - or `report.failed`
 
+## Local callback testing
+
+For development, the service also exposes a simple in-memory callback receiver:
+
+- `POST /test-callback`
+- `GET /test-callbacks/latest`
+- `GET /test-callbacks`
+
+Recommended local test flow:
+
+1. Start the app locally, for example on `http://127.0.0.1:8001`.
+2. Send `POST /reports`.
+3. Set `callback_url` to `http://127.0.0.1:8001/test-callback`.
+4. After processing finishes, open `GET /test-callbacks/latest`.
+5. Inspect the stored callback JSON in Swagger or the browser.
+
+Notes:
+
+- The local test callback store is in-memory only.
+- Stored callback payloads are lost when the app restarts.
+
 ## Callback payload shape
 
 Successful callbacks contain:

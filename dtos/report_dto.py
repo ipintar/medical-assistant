@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 from typing import Literal
 
 from pydantic import BaseModel, Field, HttpUrl
@@ -87,3 +88,15 @@ class FailedReportCallbackDto(BaseModel):
     generated_at: datetime
     source_metadata: SourceMetadataDto
     error_message: str
+
+
+# Lightweight record used by the local development callback receiver.
+class TestCallbackRecordDto(BaseModel):
+    received_at: datetime
+    payload: dict[str, Any]
+
+
+# Response returned after the local callback receiver stores a payload.
+class TestCallbackReceivedResponseDto(BaseModel):
+    status: Literal["stored"]
+    total_callbacks: int

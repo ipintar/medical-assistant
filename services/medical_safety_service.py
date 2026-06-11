@@ -1,9 +1,12 @@
 from dataclasses import dataclass
+import logging
 import re
 
 from clients.open_fda_label_client import OpenFdaLabelClient
 from clients.rxnav_client import RxNavClient
 from dtos.report_dto import InteractionWarningDto
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -28,11 +31,23 @@ class MedicalSafetyService:
         diagnoses: list[str],
         allergies: list[str],
     ) -> list[InteractionWarningDto]:
+        logger.info(
+            "Starting medical safety enrichment. medications=%s diagnoses=%s allergies=%s",
+            len(medications),
+            len(diagnoses),
+            len(allergies),
+        )
         knowledge = [self._build_medication_knowledge(name) for name in _deduplicate_items(medications)]
         warnings: list[InteractionWarningDto] = []
         warnings.extend(self._build_medication_pair_warnings(knowledge))
         warnings.extend(self._build_condition_warnings(knowledge, diagnoses, allergies))
-        return _deduplicate_warnings(warnings)
+        deduplicated_warnings = _deduplicate_warnings(warnings)
+        logger.info(
+            "Completed medical safety enrichment. medication_contexts=%s warnings=%s",
+            len(knowledge),
+            len(deduplicated_warnings),
+        )
+        return deduplicated_warnings
 
     def _build_medication_knowledge(self, medication_name: str) -> MedicationKnowledgeContext:
         normalized_name = _normalize_text(medication_name)
@@ -43,6 +58,14 @@ class MedicalSafetyService:
             label = self._open_fda_label_client.fetch_label_by_rxcui(rxcui)
         if label is None:
             label = self._open_fda_label_client.fetch_label_by_name(medication_name)
+
+        logger.info(
+            "Resolved medication knowledge. medication=%s normalized=%s has_rxcui=%s has_label=%s",
+            medication_name,
+            normalized_name,
+            bool(rxcui),
+            bool(label),
+        )
 
         return MedicationKnowledgeContext(
             original_name=medication_name,

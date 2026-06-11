@@ -62,14 +62,39 @@ class ReportOrchestrationService:
         received_at: datetime,
     ) -> None:
         file_type = Path(file_name).suffix.lower().lstrip(".")
+        logger.info(
+            "Started report processing. job_id=%s filename=%s file_type=%s callback_url=%s",
+            job_id,
+            file_name,
+            file_type,
+            callback_url,
+        )
 
         try:
             extracted_text = self._document_extraction_service.extract_text_from_document(file_name, file_bytes)
+            logger.info(
+                "Document text extracted successfully. job_id=%s extracted_text_length=%s",
+                job_id,
+                len(extracted_text),
+            )
             extraction = self._open_ai_document_analysis_client.extract_structured_data(extracted_text)
+            logger.info(
+                "Structured extraction completed. job_id=%s diagnoses=%s medications=%s allergies=%s labs=%s",
+                job_id,
+                len(extraction.diagnoses),
+                len(extraction.medications),
+                len(extraction.allergies),
+                len(extraction.labs),
+            )
             warnings = self._safety_service.build_warnings(
                 medications=extraction.medications,
                 diagnoses=extraction.diagnoses,
                 allergies=extraction.allergies,
+            )
+            logger.info(
+                "Medical safety enrichment completed. job_id=%s warnings=%s",
+                job_id,
+                len(warnings),
             )
             source_metadata = SourceMetadataDto(
                 file_name=file_name,
@@ -85,6 +110,7 @@ class ReportOrchestrationService:
                 warnings=warnings,
                 source_metadata=source_metadata,
             )
+            logger.info("Completed report payload assembly. job_id=%s event=report.completed", job_id)
         except Exception as exc:
             logger.exception("Failed to process job %s", job_id)
             source_metadata = SourceMetadataDto(
@@ -100,8 +126,10 @@ class ReportOrchestrationService:
                 error_message=str(exc),
                 source_metadata=source_metadata,
             )
+            logger.info("Built failure payload after processing error. job_id=%s event=report.failed", job_id)
 
         try:
             self._callback_service.deliver(callback_url, payload)
+            logger.info("Finished callback delivery flow. job_id=%s", job_id)
         except Exception:
             logger.exception("Failed to deliver callback for job %s", job_id)

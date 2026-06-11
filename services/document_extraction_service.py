@@ -1,4 +1,5 @@
 from io import BytesIO
+import logging
 from pathlib import Path
 import xml.etree.ElementTree as ET
 import zipfile
@@ -8,6 +9,7 @@ import fitz
 
 SUPPORTED_DOCUMENT_TYPES = {".pdf", ".docx"}
 WORD_NAMESPACE = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+logger = logging.getLogger(__name__)
 
 
 class DocumentExtractionService:
@@ -15,6 +17,7 @@ class DocumentExtractionService:
 
     def extract_text_from_document(self, file_name: str, file_bytes: bytes) -> str:
         suffix = Path(file_name).suffix.lower()
+        logger.info("Starting document text extraction. filename=%s file_type=%s", file_name, suffix)
 
         if suffix == ".pdf":
             return self._extract_text_from_pdf(file_bytes)
@@ -28,6 +31,7 @@ class DocumentExtractionService:
         chunks: list[str] = []
 
         try:
+            logger.info("Opened PDF document. total_pages=%s", document.page_count)
             for page_number, page in enumerate(document, start=1):
                 page_text = page.get_text().strip()
                 chunks.append(f"--- PAGE {page_number} ---")
@@ -36,7 +40,9 @@ class DocumentExtractionService:
         finally:
             document.close()
 
-        return "\n\n".join(chunks).strip()
+        extracted_text = "\n\n".join(chunks).strip()
+        logger.info("Completed PDF text extraction. extracted_text_length=%s", len(extracted_text))
+        return extracted_text
 
     def _extract_text_from_docx(self, file_bytes: bytes) -> str:
         with zipfile.ZipFile(BytesIO(file_bytes)) as archive:
@@ -54,4 +60,10 @@ class DocumentExtractionService:
             if text_parts:
                 paragraphs.append("".join(text_parts))
 
-        return "\n".join(paragraphs).strip()
+        extracted_text = "\n".join(paragraphs).strip()
+        logger.info(
+            "Completed DOCX text extraction. paragraph_count=%s extracted_text_length=%s",
+            len(paragraphs),
+            len(extracted_text),
+        )
+        return extracted_text
