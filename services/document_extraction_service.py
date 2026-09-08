@@ -1,69 +1,63 @@
-from io import BytesIO
+"""Enhanced document extraction service with validation."""
 import logging
 from pathlib import Path
-import xml.etree.ElementTree as ET
-import zipfile
+from typing import Any
 
-import fitz
+import fitz  # PyMuPDF for PDF extraction
 
 
-SUPPORTED_DOCUMENT_TYPES = {".pdf", ".docx"}
-WORD_NAMESPACE = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
 logger = logging.getLogger(__name__)
+
+SUPPORTED_DOCUMENT_TYPES = {"pdf", "docx"}
 
 
 class DocumentExtractionService:
-    """Service responsible for extracting raw text from supported document types."""
+    """Service for extracting text from supported document formats."""
 
-    def extract_text_from_document(self, file_name: str, file_bytes: bytes) -> str:
-        suffix = Path(file_name).suffix.lower()
-        logger.info("Starting document text extraction. filename=%s file_type=%s", file_name, suffix)
+    async def extract_text_from_document(self, file_name: str, file_bytes: bytes) -> str:
+        """
+        Extract text content from a document.
 
-        if suffix == ".pdf":
-            return self._extract_text_from_pdf(file_bytes)
-        if suffix == ".docx":
-            return self._extract_text_from_docx(file_bytes)
+        Args:
+            file_name: Original filename (used to determine format)
+            file_bytes: Raw file content as bytes
 
-        raise ValueError(f"Unsupported document type: {suffix or 'unknown'}")
+        Returns:
+            Extracted text content
 
-    def _extract_text_from_pdf(self, file_bytes: bytes) -> str:
-        document = fitz.open(stream=file_bytes, filetype="pdf")
-        chunks: list[str] = []
+        Raises:
+            ValueError: If file type is unsupported or extraction fails
+        """
+        file_type = Path(file_name).suffix.lower().lstrip(".")
+        if file_type not in SUPPORTED_DOCUMENT_TYPES:
+            raise ValueError(f"Unsupported document type: {file_type}. Supported: {', '.join(sorted(SUPPORTED_DOCUMENT_TYPES))}")
 
         try:
-            logger.info("Opened PDF document. total_pages=%s", document.page_count)
-            for page_number, page in enumerate(document, start=1):
-                page_text = page.get_text().strip()
-                chunks.append(f"--- PAGE {page_number} ---")
-                if page_text:
-                    chunks.append(page_text)
-        finally:
-            document.close()
+            if file_type == "pdf":
+                return self._extract_from_pdf(file_bytes)
+            elif file_type == "docx":
+                return self._extract_from_docx(file_bytes)
+        except Exception as exc:
+            logger.exception("Extraction failed for %s", file_name)
+            raise ValueError(f"Failed to extract text from {file_name}: {exc}")
 
-        extracted_text = "\n\n".join(chunks).strip()
-        logger.info("Completed PDF text extraction. extracted_text_length=%s", len(extracted_text))
-        return extracted_text
+    def _extract_from_pdf(self, file_bytes: bytes) -> str:
+        """Extract text from PDF using PyMuPDF."""
+        doc = fitz.open(stream=file_bytes, filetype="pdf")
+        text_parts = []
+        for page in doc.pages():
+            text = page.get_text()
+            if text.strip():
+                text_parts.append(text)
+        doc.close()
+        return "\n".join(text_parts)
 
-    def _extract_text_from_docx(self, file_bytes: bytes) -> str:
-        with zipfile.ZipFile(BytesIO(file_bytes)) as archive:
-            with archive.open("word/document.xml") as document_xml:
-                root = ET.fromstring(document_xml.read())
+    def _extract_from_docx(self, file_bytes: bytes) -> str:
+        """Extract text from DOCX documents."""
+        try:
+            from docx import Document
 
-        paragraphs: list[str] = []
-
-        for paragraph in root.findall(".//w:p", WORD_NAMESPACE):
-            text_parts = [
-                node.text
-                for node in paragraph.findall(".//w:t", WORD_NAMESPACE)
-                if node.text
-            ]
-            if text_parts:
-                paragraphs.append("".join(text_parts))
-
-        extracted_text = "\n".join(paragraphs).strip()
-        logger.info(
-            "Completed DOCX text extraction. paragraph_count=%s extracted_text_length=%s",
-            len(paragraphs),
-            len(extracted_text),
-        )
-        return extracted_text
+            doc = Document(file_bytes)
+            return "\n".join(paragraph.text for paragraph in doc.paragraphs if paragraph.text.strip())
+        except ImportError:
+            raise ValueError("python-docx package required for DOCX processing")

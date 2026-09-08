@@ -1,29 +1,63 @@
 # Medical Assistant Service
 
-Medical Assistant Service is an asynchronous REST microservice for processing
-patient documents and returning structured clinical output through a callback
-endpoint.
+Medical Assistant Service is an **async REST microservice with Celery-Redis** for processing patient documents and returning structured clinical output through a callback endpoint.
 
-## Current MVP scope
+## Architecture (v0.2)
+
+### Key Features in This Upgrade:
+- **Async Job Queue**: Celery with Redis broker for reliable background processing
+- **Persistent State**: PostgreSQL database tracks all processing jobs
+- **Retry Logic**: Automatic retries for failed callbacks via Celery
+- **Dependency Health Checks**: Real-time monitoring of OpenAI, RxNav, and openFDA
+- **Docker Support**: Production-ready containerization with Compose
+
+## Current Scope (v0.2)
 
 - Upload a patient document in `PDF` or `DOCX` format.
 - Extract structured medical content with OpenAI.
 - Enrich medication safety findings with `RxNav` normalization and `openFDA`
   drug labeling data.
-- Deliver the final report to a caller-provided callback URL.
+- Deliver the final report to a caller-provided callback URL **with retry logic**.
 - Expose interactive Swagger documentation through FastAPI.
+- Track all processing jobs in PostgreSQL for auditability.
 
 ## Architecture
 
-The project is intentionally split into small layers so that future work can
-grow without rewriting the service:
+The project uses a layered architecture with Celery-Redis for background job processing:
 
-- `controllers/`: HTTP endpoints and request handling.
-- `dtos/`: Pydantic models for requests, responses, and callback payloads.
-- `mappers/`: payload assembly for completed and failed callbacks.
-- `services/`: orchestration, callback delivery, and medical safety logic.
-- `clients/`: external provider integrations such as OpenAI, RxNav, and openFDA.
-- `services/document_extraction_service.py`: document parsing for supported file types.
+```
+┌─────────────┐     ┌──────────────┐     ┌──────────────┐
+│   Client    │────▶│  FastAPI     │────▶│  Redis Queue │
+│             │     │  Controller  │     │              │
+└─────────────┘     └──────────────┘     └───────┬──────┘
+                                                 │
+                                                  ▼
+                                          ┌──────────────┐
+                                          │   Celery     │
+                                          │   Worker     │
+                                          └───────┬──────┘
+                                                  │
+        ┌─────────────────────────────────────────┼─────────────────────────────────────────┐
+        ▼                                         ▼                                         ▼
+  ┌─────────────┐                       ┌─────────────┐                       ┌─────────────┐
+  │   OpenAI    │                       │   RxNav     │                       │   openFDA   │
+  │ API         │                       │ (NLM)       │                       │ API         │
+  └─────────────┘                       └─────────────┘                       └─────────────┘
+```
+
+**Layer Breakdown:**
+- `controllers/`: HTTP request handling, validation, and response formatting
+- `dtos/`: Pydantic models for requests and responses (request/response contracts)
+- `mappers/`: Assembling complex payloads for callbacks and error reporting
+- `services/
+  - orchestration: Business logic separation
+  - job queue: Async job management (Celery integration)
+  - document extraction: PDF/DOCX text extraction
+  - callback service: HTTP delivery with error handling
+- `clients/`: External API integrations (OpenAI, RxNav, openFDA, Redis)
+- `db/
+  - models: SQLAlchemy ORM models for job tracking
+  - database: Async session management and connection pooling
 
 ## API flow
 
@@ -81,26 +115,76 @@ Failure callbacks contain:
 - `source_metadata`
 - `error_message`
 
-## Run locally
+## Run locally (Docker Compose)
 
-Install dependencies:
+### Prerequisites
+- Docker and Docker Compose installed
+- Access to OpenAI API key
 
+### Quick Start
 ```bash
-pip install -r requirements.txt
+# 1. Copy environment variables from example
+cp .env.example .env
+# Edit .env with your actual credentials
+
+# 2. Start all services (Redis, Web app, Celery worker)
+docker-compose up -d
+
+# 3. Check status
+docker-compose ps
+
+# 4. Access the API
+curl http://localhost:8000/health
 ```
 
-Start the service:
-
+### Running Individual Services
 ```bash
+# Start web server only (for Swagger UI)
+docker-compose up web
+
+# Start Celery worker for background processing
+docker-compose up worker
+
+# Monitor with Flower (visual task dashboard)
+docker-compose up flower
+```
+
+### Local Development (without Docker)
+```bash
+# Activate virtual environment
+source .venv/bin/activate  # or venv/bin/activate on Windows
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Start Redis (separate terminal)
+sudo redis-server --daemonize yes
+
+# Start PostgreSQL (separate terminal) or use Docker
+sudo systemctl start postgresql
+
+# Configure environment variables
+cp .env.example .env
+# Edit .env with your actual credentials
+
+# Initialize database tables (using Alembic in production)
+alembic upgrade head
+
+# Start the web server
 uvicorn app:app --reload
+
+# In another terminal, start Celery worker
+celery -A tasks worker --loglevel=info
 ```
 
 Swagger UI will be available at:
+- `http://127.0.0.1:8000/docs` (interactive documentation)
+- `http://127.0.0.1:8000/redoc` (static version)
 
-- `http://127.0.0.1:8000/docs`
-- `http://127.0.0.1:8000/redoc`
+Celery Flower dashboard (for monitoring tasks):
+- `http://localhost:5555`
 
-## Example request
+## API flow
 
 ```bash
 curl -X POST "http://127.0.0.1:8000/reports" \
