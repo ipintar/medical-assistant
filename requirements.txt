@@ -4,3 +4,9 @@ pymupdf
 python-dotenv
 python-multipart
 uvicorn
+redis
+asyncpg
+sqlalchemy
+sqlalchemy[asyncio]
+pydantic-settings
+celery[redis]
